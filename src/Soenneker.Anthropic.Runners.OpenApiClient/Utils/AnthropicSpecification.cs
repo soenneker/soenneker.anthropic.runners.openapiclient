@@ -34,6 +34,8 @@ public static class AnthropicSpecification
 
         // The upstream mock spec omits this required OpenAPI field. It is not the anthropic-version request header.
         info["version"] ??= "unversioned";
-        await File.WriteAllTextAsync(destination, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, useAsync: true);
+        await JsonSerializer.SerializeAsync(output, root, SpecificationJsonContext.Default.JsonObject, cancellationToken);
     }
 }
