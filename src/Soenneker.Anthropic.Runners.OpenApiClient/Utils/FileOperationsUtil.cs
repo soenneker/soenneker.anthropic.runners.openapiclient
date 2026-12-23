@@ -1,3 +1,4 @@
+using Soenneker.Utils.Directory.Abstract;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using Soenneker.Extensions.String;
@@ -28,9 +29,10 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
     private readonly IFileDownloadUtil _fileDownloadUtil;
     private readonly IFileUtil _fileUtil;
+    private readonly IDirectoryUtil _directoryUtil;
 
     public FileOperationsUtil(ILogger<FileOperationsUtil> logger, IConfiguration configuration, IGitUtil gitUtil, IDotnetUtil dotnetUtil,
-        IFileDownloadUtil fileDownloadUtil, IFileUtil fileUtil, IKiotaUtil kiotaUtil)
+        IFileDownloadUtil fileDownloadUtil, IFileUtil fileUtil, IDirectoryUtil directoryUtil, IKiotaUtil kiotaUtil)
     {
         _logger = logger;
         _configuration = configuration;
@@ -40,6 +42,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         _fileDownloadUtil = fileDownloadUtil;
         _fileUtil = fileUtil;
+        _directoryUtil = directoryUtil;
 
     }
 
@@ -48,7 +51,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         string? localDirectory = _configuration["Anthropic:LocalRepositoryPath"];
         string gitDirectory = localDirectory == null ? await _gitUtil.CloneToTempDirectory($"https://github.com/soenneker/{Constants.Library.ToLowerInvariantFast()}", cancellationToken: cancellationToken) : Path.GetFullPath(localDirectory);
 
-        if (!File.Exists(Path.Combine(gitDirectory, "src", Constants.Library, Constants.Library + ".csproj")))
+        if (!await _fileUtil.Exists(Path.Combine(gitDirectory, "src", Constants.Library, Constants.Library + ".csproj"), cancellationToken))
             throw new InvalidOperationException("The target directory is not a Anthropic client repository.");
 
         string targetFilePath = Path.Combine(gitDirectory, "openapi.json.gz");
@@ -74,15 +77,15 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         await _kiotaUtil.Generate(specificationPath, "AnthropicOpenApiClient", Constants.Library, gitDirectory, cancellationToken).NoSync();
 
-        await AnthropicGeneratedUrls.Fix(srcDirectory, cancellationToken);
+        await AnthropicGeneratedUrls.Fix(srcDirectory, _fileUtil, cancellationToken);
 
         await BuildAndPush(gitDirectory, cancellationToken).NoSync();
     }
 
-    private static ValueTask DeleteAllExceptCsproj(string directoryPath, CancellationToken cancellationToken = default)
+    private async ValueTask DeleteAllExceptCsproj(string directoryPath, CancellationToken cancellationToken = default)
     {
         // Only generated source is replaced; retain project files and build assets.
-        foreach (string file in Directory.EnumerateFiles(directoryPath, "*.cs", SearchOption.AllDirectories))
+        foreach (string file in await _directoryUtil.GetFilesByExtension(directoryPath, ".cs", true, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
             string relative = Path.GetRelativePath(directoryPath, file);
@@ -90,14 +93,11 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                 relative.StartsWith("bin" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            File.Delete(file);
+            await _fileUtil.Delete(file, cancellationToken: cancellationToken);
         }
 
         string lockFile = Path.Combine(directoryPath, "kiota-lock.json");
-        if (File.Exists(lockFile))
-            File.Delete(lockFile);
-
-        return ValueTask.CompletedTask;
+        await _fileUtil.DeleteIfExists(lockFile, cancellationToken: cancellationToken);
     }
     private async ValueTask BuildAndPush(string gitDirectory, CancellationToken cancellationToken)
     {
